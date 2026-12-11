@@ -1,0 +1,30 @@
+# 本地开发镜像（根目录 docker-compose.dev.yml 专用）：
+# 只装系统依赖 + uv，Python 依赖不进镜像——容器启动时 uv sync 到具名卷 /opt/venv，
+# 源码由 compose bind mount 到 /app，改 pyproject/uv.lock 免重建镜像。
+# 生产镜像看同目录 Dockerfile。
+FROM python:3.13-slim
+
+# 与生产 Dockerfile 同款：个别依赖无 wheel 时兜底编译；libstdc++6 / libatomic1 是 node 的依赖
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    libffi-dev \
+    libstdc++6 \
+    libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# 与生产 Dockerfile 同款：本地 stdio 型 MCP 服务要用 node 与 npm/npx
+COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+# 与生产 Dockerfile 同款：stdio 子进程的专用低权限用户，家目录给 npm / uv 当缓存
+RUN groupadd --system mcp \
+    && useradd --system --gid mcp --create-home --home-dir /home/mcp --shell /usr/sbin/nologin mcp
+
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
+
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
