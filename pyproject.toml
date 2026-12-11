@@ -15,6 +15,17 @@ dependencies = [
     "python-multipart>=0.0.22",
     "minio>=7.2.0",
     "skill-core>=0.2.3",
+    "folio-auth-core",
+    # MCP 网关：skill-server 作为唯一的 MCP 客户端，代理 AKS / agent-server 的工具调用
+    "mcp>=2.3,<3",
+    # MCP 凭证（请求头、stdio 环境变量、URL）落盘前用 Fernet 加密
+    "cryptography>=45",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
 ]
 
 [[tool.uv.index]]
@@ -23,3 +34,13 @@ default = true
 
 [tool.uv.sources]
 skill-core = { path = "third_party/skill_core-0.2.3-py3-none-any.whl" }
+# auth-core 与 skill-core 同一种分发方式：wheel 进本仓 third_party/，构建上下文自包含
+# （兄弟仓 path 依赖会让部署机 docker build 拿不到兄弟仓而挂）
+folio-auth-core = { path = "third_party/folio_auth_core-0.1.0-py3-none-any.whl" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# 仓库是扁平布局（模块都在根目录），测试要 import 根目录模块
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

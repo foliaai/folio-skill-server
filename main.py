@@ -2,7 +2,8 @@
 # -*- coding: UTF-8 -*-
 """Skill Service 入口。
 
-独立进程部署，独占共享 MySQL，对外暴露 REST API。
+独立进程部署，独占共享 MySQL，对外暴露 REST API。同时是技能与 MCP 服务的统一管理面
+（"AI 资源管理"），并作为 MCP 网关代理首页 / 知识库对话的外部工具调用。
 
 启动方式:
     uv run uvicorn main:app --reload --host 0.0.0.0 --port 8001
@@ -24,10 +25,11 @@ from loguru import logger
 load_dotenv()
 
 # ---------------------------------------------------------------------------
-# 全局 SkillService 实例
+# 全局 SkillService / McpService 实例
 # ---------------------------------------------------------------------------
 
 _skill_service = None
+_mcp_service = None
 
 
 def get_skill_service():
@@ -35,6 +37,13 @@ def get_skill_service():
     if _skill_service is None:
         raise RuntimeError("SkillService 尚未初始化")
     return _skill_service
+
+
+def get_mcp_service():
+    """获取全局 McpService 实例（MCP 表未建成时为 None）。"""
+    if _mcp_service is None:
+        raise RuntimeError("McpService 尚未初始化")
+    return _mcp_service
 
 
 # ---------------------------------------------------------------------------
@@ -57,6 +66,43 @@ def _create_engine_and_session():
     engine = create_engine(url, pool_pre_ping=True, pool_recycle=3600)
     session_factory = sessionmaker(bind=engine, expire_on_commit=False)
     return engine, session_factory
+
+
+# ---------------------------------------------------------------------------
+# MCP 网关初始化
+# ---------------------------------------------------------------------------
+
+
+def _init_mcp_gateway(session_factory) -> bool:
+    """装配 MCP 网关（管理面 + 数据面）。返回是否就绪。
+
+    任何失败都不阻断技能服务：MCP 接口返回 503，技能功能照常。
+    """
+    global _mcp_service
+    try:
+        from mcp_manager import McpManager
+        from mcp_repo import McpRepository
+        from mcp_secrets import SECRET_KEY_ENV, SecretBox, SecretError, secret_key_from_env
+        from mcp_service import McpService
+
+        mcp_repo = McpRepository(session_factory=session_factory)
+        mcp_repo.ensure_tables()
+        # 密钥缺失或格式错误都不算初始化失败：MCP 列表照常可读，增删改会被拒绝并提示原因
+        secrets = None
+        try:
+            secrets = SecretBox.from_env()
+        except SecretError as e:
+            logger.error(f"{e}——MCP 服务的增删改将被拒绝，直到修正 {SECRET_KEY_ENV}")
+        if secrets is None and not secret_key_from_env():
+            logger.warning(
+                f"未配置 {SECRET_KEY_ENV}：MCP 服务的增删改会被拒绝（凭证无法加密落盘）"
+            )
+        _mcp_service = McpService(repo=mcp_repo, manager=McpManager(), secrets=secrets)
+        logger.info("MCP 网关已就绪 (mcp_server, mcp_tool, mcp_version)")
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"MCP 网关初始化失败，MCP 接口将不可用: {e}")
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -101,9 +147,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         f"covers=minio://{minio.bucket}/skill-covers)"
     )
 
+    _init_mcp_gateway(session_factory)
+
     yield
 
     logger.info("Skill Service 关闭中...")
+    if _mcp_service is not None:
+        try:
+            await _mcp_service.aclose()
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"MCP 网关关闭忽略: {e}")
     engine.dispose()
     logger.info("Skill Service 已关闭")
 
@@ -115,8 +168,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 app = FastAPI(
     title="Skill Service",
-    description="Skill 技能管理服务（独立进程，独占 MySQL）",
-    version="0.1.0",
+    description="技能与 MCP 服务管理（独立进程，独占 MySQL），并作为 MCP 网关代理外部工具调用",
+    version="0.2.0",
     lifespan=lifespan,
 )
 
@@ -128,10 +181,20 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# 本地联调鉴权旁路（DEV_AUTH_BYPASS 且非 production；生产永不生效）
+try:
+    from api.dependencies.auth import install_dev_bypass
+
+    install_dev_bypass(app)
+except Exception as e:  # noqa: BLE001
+    logger.debug(f"dev bypass check skipped: {e}")
+
 # 注册路由
+from api.routers.mcp import router as mcp_router
 from api.routers.skill import router as skill_router
 
 app.include_router(skill_router)
+app.include_router(mcp_router)
 
 
 @app.get("/health")

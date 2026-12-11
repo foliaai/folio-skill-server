@@ -151,6 +151,7 @@ activemq-data/
 .env
 .env.production
 .env.jp
+.env.dev
 .envrc
 .venv
 env/

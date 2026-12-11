@@ -3,15 +3,19 @@
 """技能管理 REST 路由。
 
 前端与各后端通过 HTTP 调用本路由。
+
+鉴权：读接口开放（AKS 不带凭证调用、封面供 <img> 直接加载）；
+写接口要求登录（get_current_user_id，验 folio-auth RS256 JWT）。
 """
 
 from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from loguru import logger
 
+from api.dependencies.auth import get_current_user_id
 from api.schemas import (
     ApiResponse,
     DescriptorsResponse,
@@ -120,44 +124,59 @@ async def get_skill(name: str):
 
 
 @router.post("/skills", response_model=ApiResponse[SkillDescriptorResponse], status_code=201)
-async def create_skill(req: SkillCreateRequest):
+async def create_skill(
+    req: SkillCreateRequest,
+    user_id: str = Depends(get_current_user_id),
+):
     """创建自定义技能。"""
     svc = _get_service()
     try:
         desc = svc.create(req.body)
+        _audit("create", desc.name, user_id)
         return ApiResponse.success(_to_desc_response(desc))
     except Exception as e:
         _raise_http(e)
 
 
 @router.put("/skills/{name}", response_model=ApiResponse[SkillDescriptorResponse])
-async def update_skill(name: str, req: SkillUpdateRequest):
+async def update_skill(
+    name: str,
+    req: SkillUpdateRequest,
+    user_id: str = Depends(get_current_user_id),
+):
     """编辑自定义技能。"""
     svc = _get_service()
     try:
         desc = svc.update(name, req.body)
+        _audit("update", name, user_id)
         return ApiResponse.success(_to_desc_response(desc))
     except Exception as e:
         _raise_http(e)
 
 
 @router.patch("/skills/{name}/enabled", response_model=ApiResponse)
-async def set_skill_enabled(name: str, req: SkillEnabledRequest):
+async def set_skill_enabled(
+    name: str,
+    req: SkillEnabledRequest,
+    user_id: str = Depends(get_current_user_id),
+):
     """启用/停用技能。"""
     svc = _get_service()
     try:
         svc.set_enabled(name, req.enabled)
+        _audit("enable" if req.enabled else "disable", name, user_id)
         return ApiResponse.success()
     except Exception as e:
         _raise_http(e)
 
 
 @router.delete("/skills/{name}", response_model=ApiResponse)
-async def delete_skill(name: str):
+async def delete_skill(name: str, user_id: str = Depends(get_current_user_id)):
     """删除自定义技能。"""
     svc = _get_service()
     try:
         svc.delete(name)
+        _audit("delete", name, user_id)
         return ApiResponse.success()
     except Exception as e:
         _raise_http(e)
@@ -185,6 +204,7 @@ async def get_skill_cover(name: str):
 async def upload_skill_cover(
     name: str,
     file: UploadFile = File(..., description="封面图片（JPG/PNG/WEBP/GIF，最大 5MB）"),
+    user_id: str = Depends(get_current_user_id),
 ):
     """上传或替换自定义技能封面。"""
     svc = _get_service()
@@ -192,6 +212,7 @@ async def upload_skill_cover(
         data = await file.read()
         cover_url = svc.save_cover(name, data, file.content_type or "")
         desc, _, _ = svc.get(name)
+        _audit("cover_upload", name, user_id)
         return ApiResponse.success(
             _to_desc_response(desc, cover_url=cover_url),
             message="封面已保存",
@@ -201,14 +222,25 @@ async def upload_skill_cover(
 
 
 @router.delete("/skills/{name}/cover", response_model=ApiResponse)
-async def delete_skill_cover(name: str):
+async def delete_skill_cover(name: str, user_id: str = Depends(get_current_user_id)):
     """删除自定义技能封面，恢复为生成封面。"""
     svc = _get_service()
     try:
         svc.clear_cover(name)
+        _audit("cover_delete", name, user_id)
         return ApiResponse.success(message="封面已移除")
     except Exception as e:
         _raise_http(e)
+
+
+# ---------------------------------------------------------------------------
+# 审计
+# ---------------------------------------------------------------------------
+
+
+def _audit(action: str, name: str, user_id: str) -> None:
+    """写操作留痕：谁改了哪个技能（技能内容会进入所有用户的对话，变更必须可追溯）"""
+    logger.info(f"[audit] skill {action}: name={name} user={user_id}")
 
 
 # ---------------------------------------------------------------------------
