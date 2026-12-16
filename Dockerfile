@@ -1,4 +1,6 @@
-FROM python:3.13-slim
+# 基础镜像引用（FROM / COPY --from 的 python/node）全锁 digest：镜像加速站对漂移 tag 的
+# 旧 digest 会 404（2026-12-16 prd/JP 部署事故根因），升级基础镜像时换 digest
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 WORKDIR /app
 
@@ -12,8 +14,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # node 与 npm/npx：本地 stdio 型 MCP 服务靠它们启动（npx -y xxx）。
 # 只拷贝二进制与 npm 包目录，不引入 node 镜像的其余内容
-COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
-COPY --from=node:22-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+COPY --from=node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
