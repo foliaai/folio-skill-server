@@ -75,6 +75,40 @@ _MANAGEMENT_WRITES = [
 ]
 
 
+def test_builtin_management(client, monkeypatch):
+    """AC-SKL-001: explicit read-only view, no changes to the external export."""
+    monkeypatch.setenv("KNOWLEDGE_MCP_URL", "http://localhost:8000/internal/knowledge/mcp")
+    assert not client.get("/mcp-servers", headers=ADMIN).json()["data"]["servers"]
+    servers = client.get("/mcp-servers?include_builtin=true", headers=USER).json()["data"]["servers"]
+    assert len(servers) == 1 and servers[0]["builtin"] and servers[0]["read_only"]
+    assert not servers[0]["url"]
+    detail = client.get("/mcp-servers/folio_knowledge?include_builtin=true", headers=ADMIN)
+    assert detail.json()["data"]["server"]["read_only"]
+    assert client.get("/mcp-servers/folio_knowledge", headers=ADMIN).status_code == 404
+    for method, path, body in _MANAGEMENT_WRITES:
+        if body is not None and "name" in body:
+            body = {**body, "name": "folio_knowledge"}
+        resp = client.request(method, path.replace("demo", "folio_knowledge"), headers=ADMIN, json=body)
+        assert resp.status_code == (409 if "demo" not in path else 403)
+
+
+def test_builtin_conflict_does_not_shadow_external_details(client, monkeypatch):
+    """AC-E2E-005: old records still win while the background preflight is pending."""
+    monkeypatch.setenv("KNOWLEDGE_MCP_URL", "http://localhost:8000/internal/knowledge/mcp")
+    existing = dict(name="folio_knowledge", display_name="External", description="", transport="stdio")
+
+    async def servers():
+        return [existing]
+
+    async def detail(name):
+        return dict(server=existing, tools=[])
+
+    monkeypatch.setattr(main_module._mcp_service, "list_servers", servers)
+    monkeypatch.setattr(main_module._mcp_service, "get_server", detail)
+    result = client.get("/mcp-servers/folio_knowledge?include_builtin=true", headers=USER)
+    assert result.json()["data"]["server"]["display_name"] == "External"
+
+
 @pytest.mark.parametrize("method,path,body", _MANAGEMENT_WRITES)
 def test_management_writes_need_a_logged_in_user(client, method, path, body):
     resp = getattr(client, method)(path, json=body) if body is not None else getattr(client, method)(path)
