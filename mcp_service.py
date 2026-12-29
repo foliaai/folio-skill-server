@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 from loguru import logger
+from knowledge_connector import NAME, configured, connector
 
 from mcp_manager import McpError as TransportError
 from mcp_manager import McpManager, RemoteTool, ServerEndpoint, budget_seconds
@@ -41,6 +42,11 @@ from mcp_secrets import SECRET_KEY_ENV, SecretBox, SecretError
 # ---------------------------------------------------------------------------
 # 异常（路由层映射为 HTTP 状态码）
 # ---------------------------------------------------------------------------
+
+
+def _ensure_external(name: str):
+    if name == NAME and configured() and connector.status != "conflict":
+        raise PermissionError
 
 
 class McpError(Exception):
@@ -316,6 +322,8 @@ class McpService:
     ) -> Tuple[McpServerRecord, Dict[str, Any]]:
         """校验管理员提交的配置，返回 (记录, 明文机密)。existing_plain 用于"留空即沿用"。"""
         name = str(data.get("name") or "").strip()
+        if name == NAME:
+            raise DuplicateName(name)
         if not SERVER_NAME_PATTERN.match(name):
             raise InvalidConfig(
                 "标识必须以小写字母开头，只能包含小写字母、数字、中划线和下划线，最长 40 个字符"
@@ -512,6 +520,7 @@ class McpService:
         return await self.get_server(rec.name)
 
     async def update(self, name: str, data: Dict[str, Any], *, user_id: str) -> Dict[str, Any]:
+        _ensure_external(name)
         box = self._box()
         async with self._lock:
             rec = await self._db(self._repo.get_server, name)
@@ -543,6 +552,7 @@ class McpService:
         return await self.get_server(name)
 
     async def delete(self, name: str, *, user_id: str) -> None:
+        _ensure_external(name)
         async with self._lock:
             try:
                 await self._db(self._repo.delete_server, name)
@@ -555,6 +565,7 @@ class McpService:
 
     async def set_enabled(self, name: str, enabled: bool, *, user_id: str) -> Dict[str, Any]:
         """停用后两处对话立刻拿不到该服务的工具（版本号递增，对话侧下次拉取即刷新）。"""
+        _ensure_external(name)
         async with self._lock:
             try:
                 await self._db(self._repo.set_server_enabled, name, enabled)
@@ -569,6 +580,7 @@ class McpService:
         return await self.get_server(name)
 
     async def refresh_tools(self, name: str, *, user_id: str) -> Dict[str, Any]:
+        _ensure_external(name)
         rec = await self._db(self._repo.get_server, name)
         if rec is None:
             raise NotFound(name)
@@ -588,6 +600,7 @@ class McpService:
     async def set_tool_enabled(
         self, name: str, tool_name: str, enabled: bool, *, user_id: str
     ) -> None:
+        _ensure_external(name)
         rec = await self._db(self._repo.get_server, name)
         if rec is None:
             raise NotFound(name)

@@ -152,6 +152,8 @@ class McpToolResponse(BaseModel):
 class McpServerResponse(BaseModel):
     """MCP 服务的脱敏视图"""
 
+    builtin: bool = False
+    read_only: bool = False
     name: str
     display_name: str
     description: str

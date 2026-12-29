@@ -27,6 +27,7 @@ from api.schemas import (
     McpToolEnabledRequest,
 )
 from auth_core.claims import CurrentUser
+from knowledge_connector import NAME, configured, connector
 from mcp_manager import McpError as TransportError
 from mcp_secrets import SecretError
 from mcp_service import (
@@ -91,6 +92,8 @@ def _server_view(server: dict) -> McpServerResponse:
 
 
 def _raise_http(e: Exception) -> None:
+    if isinstance(e, PermissionError):
+        raise HTTPException(status_code=403, detail="内置服务只读")
     if isinstance(e, NotFound):
         raise HTTPException(status_code=404, detail=str(e))
     if isinstance(e, DuplicateName):
@@ -113,10 +116,12 @@ def _raise_http(e: Exception) -> None:
 
 
 @router.get("/mcp-servers", response_model=ApiResponse[McpServerListResponse])
-async def list_mcp_servers(user: CurrentUser = Depends(get_current_user)):
+async def list_mcp_servers(user: CurrentUser = Depends(get_current_user), include_builtin: bool = False):
     """MCP 服务列表。can_manage 告诉前端当前用户能否增删改。"""
     svc = _get_service()
     servers = await svc.list_servers()
+    if include_builtin and configured() and connector.status != "conflict" and not any(s["name"] == NAME for s in servers):
+        servers.insert(0, connector.view()["server"])
     return ApiResponse.success(
         McpServerListResponse(servers=[_server_view(s) for s in servers], can_manage=is_admin(user))
     )
@@ -151,11 +156,15 @@ async def create_mcp_server(
 
 
 @router.get("/mcp-servers/{name}", response_model=ApiResponse[McpServerDetailResponse])
-async def get_mcp_server(name: str, _: CurrentUser = Depends(get_current_user)):
+async def get_mcp_server(name: str, _: CurrentUser = Depends(get_current_user), include_builtin: bool = False):
     """MCP 服务详情（含工具清单）。"""
     svc = _get_service()
     try:
         detail = await svc.get_server(name)
+    except NotFound as exc:
+        if name != NAME or not include_builtin or not configured() or connector.status == "conflict":
+            _raise_http(exc)
+        detail = connector.view()
     except Exception as e:  # noqa: BLE001
         _raise_http(e)
     return ApiResponse.success(_detail_response(detail))
