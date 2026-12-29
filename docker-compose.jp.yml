@@ -9,11 +9,12 @@ services:
       - "8001:8001"
     env_file:
       - .env.jp
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     networks:
+      - folio-backend-jp
       - skill-jp-network
 
 networks:
+  folio-backend-jp:
+    external: true
   skill-jp-network:
     driver: bridge

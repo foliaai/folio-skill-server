@@ -7,12 +7,16 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import main as main_module
+import knowledge_connector
 from api.dependencies.service_token import ENV_KEY as SERVICE_TOKEN_ENV
+from api.routers.knowledge import connector, router as knowledge_router
 from api.routers.mcp import router as mcp_router
 from auth_helpers import ADMIN, BOOTSTRAP, USER, install_test_verifier
 from mcp_fakes import SAMPLE_PAYLOAD, make_service, patch_unreachable
@@ -73,6 +77,86 @@ _MANAGEMENT_WRITES = [
     ("post", "/mcp-servers/demo/refresh", None),
     ("patch", "/mcp-servers/demo/tools/add/enabled", {"enabled": False}),
 ]
+
+
+@pytest.mark.asyncio
+async def test_knowledge_docker_endpoint(monkeypatch):
+    @asynccontextmanager
+    async def transport(url, *, http_client):
+        assert not http_client.follow_redirects and not http_client.trust_env
+        assert http_client.headers["X-Folio-Workload"] == "fixture"
+        assert http_client.headers["X-Folio-Knowledge-Grant"] == "turn"
+        yield url
+
+    monkeypatch.setattr(knowledge_connector, "streamable_http_client", transport)
+    monkeypatch.setattr(knowledge_connector, "Client", lambda stream, **kwargs: stream)
+    monkeypatch.setenv("KNOWLEDGE_SKILL_AKS_TOKEN", "fixture")
+    for host in ("aks-api", "aks-api-jp"):
+        url = f"http://{host}:8000/internal/knowledge/mcp"
+        monkeypatch.setenv("KNOWLEDGE_MCP_URL", url)
+        async with knowledge_connector._connect("turn") as target:
+            assert target == url
+    for addr in ("aks-api:8001", "aks-api.invalid:8000", "host.docker.internal:8000",
+                 "skill-service:8001", "user@aks-api:8000", "aks-api:8000/other"):
+        monkeypatch.setenv("KNOWLEDGE_MCP_URL", f"http://{addr}/internal/knowledge/mcp")
+        with pytest.raises(ValueError):
+            async with knowledge_connector._connect():
+                pytest.fail("unexpected endpoint")
+
+
+def test_knowledge_direct_requires_agent_token(monkeypatch):
+    monkeypatch.setenv("KNOWLEDGE_AGENT_SKILL_TOKEN", "caller")
+    monkeypatch.setenv("KNOWLEDGE_MCP_URL", "http://aks-api:8000/internal/knowledge/mcp")
+    monkeypatch.setattr(connector, "status", "ok")
+
+    async def discover():
+        return {"tools": []}
+
+    monkeypatch.setattr(connector, "discover", discover)
+    app = FastAPI()
+    app.include_router(knowledge_router)
+    client = TestClient(app)
+    path = "/internal/knowledge/v1/tools"
+    caller = {"X-Folio-Workload": "caller"}
+    assert client.get(path).status_code == 403
+    assert client.get(path, headers={"X-Folio-Workload": "wrong"}).status_code == 403
+    assert client.get(path, headers=caller).status_code == 200
+    monkeypatch.delenv("KNOWLEDGE_AGENT_SKILL_TOKEN")
+    assert client.get(path, headers=caller).status_code == 403
+
+
+def test_builtin_management(client, monkeypatch):
+    """AC-SKL-001: explicit read-only view, no changes to the external export."""
+    monkeypatch.setenv("KNOWLEDGE_MCP_URL", "http://localhost:8000/internal/knowledge/mcp")
+    assert not client.get("/mcp-servers", headers=ADMIN).json()["data"]["servers"]
+    servers = client.get("/mcp-servers?include_builtin=true", headers=USER).json()["data"]["servers"]
+    assert len(servers) == 1 and servers[0]["builtin"] and servers[0]["read_only"]
+    assert not servers[0]["url"]
+    detail = client.get("/mcp-servers/folio_knowledge?include_builtin=true", headers=ADMIN)
+    assert detail.json()["data"]["server"]["read_only"]
+    assert client.get("/mcp-servers/folio_knowledge", headers=ADMIN).status_code == 404
+    for method, path, body in _MANAGEMENT_WRITES:
+        if body is not None and "name" in body:
+            body = {**body, "name": "folio_knowledge"}
+        resp = client.request(method, path.replace("demo", "folio_knowledge"), headers=ADMIN, json=body)
+        assert resp.status_code == (409 if "demo" not in path else 403)
+
+
+def test_builtin_conflict_does_not_shadow_external_details(client, monkeypatch):
+    """AC-E2E-005: old records still win while the background preflight is pending."""
+    monkeypatch.setenv("KNOWLEDGE_MCP_URL", "http://localhost:8000/internal/knowledge/mcp")
+    existing = dict(name="folio_knowledge", display_name="External", description="", transport="stdio")
+
+    async def servers():
+        return [existing]
+
+    async def detail(name):
+        return dict(server=existing, tools=[])
+
+    monkeypatch.setattr(main_module._mcp_service, "list_servers", servers)
+    monkeypatch.setattr(main_module._mcp_service, "get_server", detail)
+    result = client.get("/mcp-servers/folio_knowledge?include_builtin=true", headers=USER)
+    assert result.json()["data"]["server"]["display_name"] == "External"
 
 
 @pytest.mark.parametrize("method,path,body", _MANAGEMENT_WRITES)

@@ -11,8 +11,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import AsyncGenerator, Optional
 
@@ -20,6 +21,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
+from knowledge_connector import configured, connector
 
 # 加载 .env
 load_dotenv()
@@ -149,7 +151,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     _init_mcp_gateway(session_factory)
 
-    yield
+    refresh = asyncio.create_task(connector.refresh(_mcp_service)) if configured() else None
+    try:
+        yield
+    finally:
+        if refresh:
+            refresh.cancel()
+            with suppress(asyncio.CancelledError):
+                await refresh
 
     logger.info("Skill Service 关闭中...")
     if _mcp_service is not None:
@@ -191,10 +200,12 @@ except Exception as e:  # noqa: BLE001
 
 # 注册路由
 from api.routers.mcp import router as mcp_router
+from api.routers.knowledge import router as knowledge_router
 from api.routers.skill import router as skill_router
 
 app.include_router(skill_router)
 app.include_router(mcp_router)
+app.include_router(knowledge_router)
 
 
 @app.get("/health")
