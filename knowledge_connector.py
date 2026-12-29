@@ -13,6 +13,10 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
 NAME = "folio_knowledge"
+DOCKER_MCP_URLS = {
+    "http://aks-api:8000/internal/knowledge/mcp",
+    "http://aks-api-jp:8000/internal/knowledge/mcp",
+}
 TOOLS = {f"mcp_{NAME}__{k}": k for k in (
     "list_documents", "get_knowledge_base_overview", "get_document_info",
     "search_knowledge_base", "grep_chunks", "read_chunks",
@@ -34,10 +38,10 @@ async def _connect(grant=None):
         verify = ssl.create_default_context(cafile=os.getenv("KNOWLEDGE_CA_FILE"))
         if os.getenv("KNOWLEDGE_CLIENT_CERT"):
             verify.load_cert_chain(os.environ["KNOWLEDGE_CLIENT_CERT"], os.environ["KNOWLEDGE_CLIENT_KEY"])
-    elif parts.scheme == "http" and parts.hostname in {"localhost", "127.0.0.1", "::1"}:
+    elif parts.scheme == "http" and (parts.hostname in {"localhost", "127.0.0.1", "::1"} or url in DOCKER_MCP_URLS):
         verify = True
     else:
-        raise ValueError("knowledge MCP requires TLS")
+        raise ValueError("knowledge MCP outside trusted Docker endpoints or loopback requires TLS")
     headers = {"X-Folio-Workload": os.environ["KNOWLEDGE_SKILL_AKS_TOKEN"]}
     if grant:
         headers["X-Folio-Knowledge-Grant"] = grant
